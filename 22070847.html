@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Dodge Game - Demo</title>
+  <style>
+    :root{
+      --bg:#0f1724;
+      --panel:#0b1220;
+      --accent:#ef4444;
+      --muted:#9aa6b2;
+      --btn:#111827;
+    }
+    *{box-sizing:border-box;font-family:Inter,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial}
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#071026 0%, #0f1724 100%);display:flex;align-items:center;justify-content:center;color:#e6eef6}
+    .wrap{width:min(920px,95vw);display:grid;grid-template-columns:1fr 320px;gap:20px}
+    .gameCard{background:rgba(255,255,255,0.03);border-radius:10px;padding:16px;display:flex;flex-direction:column;align-items:center}
+    canvas{background:#071226;border-radius:6px;display:block;width:100%;height:auto;max-height:640px}
+    .sidebar{background:rgba(255,255,255,0.02);border-radius:10px;padding:16px;min-height:180px}
+    h1{font-size:18px;margin:0 0 8px}
+    .controls{display:flex;gap:8px;margin:8px 0}
+    button{background:var(--btn);color:#e6eef6;border:1px solid rgba(255,255,255,0.04);padding:8px 12px;border-radius:6px;cursor:pointer}
+    button:active{transform:translateY(1px)}
+    .info{font-size:14px;color:var(--muted);margin-top:8px}
+    .scoreRow{display:flex;justify-content:space-between;gap:8px;padding:8px 0;font-weight:600}
+    .small{font-size:13px;color:var(--muted)}
+    .footer{margin-top:auto;font-size:12px;color:var(--muted);text-align:center}
+    @media (max-width:900px){
+      .wrap{grid-template-columns:1fr}
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap" role="application">
+    <div class="gameCard" aria-label="Game area">
+      <h1>Dodge Game</h1>
+      <canvas id="game" width="720" height="480" aria-label="Canvas game"></canvas>
+      <div class="info small">Điều khiển: ← → (trái / phải) hoặc chạm trái/phải trên màn hình di động</div>
+    </div>
+
+    <aside class="sidebar" aria-label="Game control panel">
+      <h1>Điểm & Điều khiển</h1>
+      <div class="scoreRow"><div>Điểm:</div><div id="score">0</div></div>
+      <div class="scoreRow"><div>Kỷ lục:</div><div id="best">0</div></div>
+
+      <div class="controls">
+        <button id="startBtn">Start</button>
+        <button id="pauseBtn">Pause</button>
+        <button id="restartBtn">Restart</button>
+      </div>
+
+      <div style="margin-top:12px">
+        <label class="small">Tốc độ:</label>
+        <input id="speed" type="range" min="1" max="6" value="3" />
+        <div class="small">Càng cao → khối rơi nhanh hơn</div>
+      </div>
+
+      <div style="margin-top:12px">
+        <label class="small">Số khối đồng thời:</label>
+        <input id="density" type="range" min="1" max="6" value="2" />
+      </div>
+
+      <div class="footer">Chơi trên VS Code + GitHub Pages rất hợp luôn</div>
+    </aside>
+  </div>
+
+  <script>
+    // Canvas setup
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    // UI elements
+    const scoreEl = document.getElementById('score');
+    const bestEl = document.getElementById('best');
+    const startBtn = document.getElementById('startBtn');
+    const pauseBtn = document.getElementById('pauseBtn');
+    const restartBtn = document.getElementById('restartBtn');
+    const speedInput = document.getElementById('speed');
+    const densityInput = document.getElementById('density');
+
+    // Game variables
+    let width = canvas.width;
+    let height = canvas.height;
+    let running = false;
+    let paused = false;
+    let rafId = null;
+
+    // Player
+    const player = { w: 48, h: 24, x: (width-48)/2, y: height - 60, vx: 0, speed: 6 };
+
+    // Obstacles
+    let obstacles = [];
+    let spawnTimer = 0;
+    let spawnInterval = 60; // frames
+    let frame = 0;
+    let score = 0;
+    const STORAGE_KEY = 'dodge_best';
+
+    // Load best score
+    let best = parseInt(localStorage.getItem(STORAGE_KEY) || '0', 10);
+    bestEl.textContent = best;
+
+    // Resize handler (canvas uses fixed internal size for consistent physics)
+    function resize() {
+      // CSS scales; keep internal logical size constant for gameplay
+      // Optionally you can adapt canvas.width/height for responsive gameplay
+    }
+    window.addEventListener('resize', resize);
+
+    // Controls: keyboard
+    const keys = { left:false, right:false };
+    window.addEventListener('keydown', e=>{
+      if(e.key==='ArrowLeft') keys.left=true;
+      if(e.key==='ArrowRight') keys.right=true;
+      if(e.key===' '){ togglePause(); e.preventDefault(); }
+    });
+    window.addEventListener('keyup', e=>{
+      if(e.key==='ArrowLeft') keys.left=false;
+      if(e.key==='ArrowRight') keys.right=false;
+    });
+
+    // Touch controls (simple: touch left/right half)
+    canvas.addEventListener('touchstart', e=>{
+      const t = e.touches[0];
+      const rect = canvas.getBoundingClientRect();
+      const cx = t.clientX - rect.left;
+      keys.left = cx < rect.width/2;
+      keys.right = cx >= rect.width/2;
+      e.preventDefault();
+    }, {passive:false});
+    canvas.addEventListener('touchend', e=>{
+      keys.left = keys.right = false;
+      e.preventDefault();
+    }, {passive:false});
+
+    // Mouse for mobile testing: click left/right half
+    canvas.addEventListener('mousedown', e=>{
+      const rect = canvas.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      keys.left = cx < rect.width/2;
+      keys.right = cx >= rect.width/2;
+    });
+    window.addEventListener('mouseup', ()=>{ keys.left = keys.right = false; });
+
+    // Spawn obstacle
+    function spawnObstacle() {
+      const w = 24 + Math.random()*48;
+      const x = Math.random()*(width - w);
+      const h = 24 + Math.random()*36;
+      const color = '#ef4444';
+      const speedFactor = parseInt(speedInput.value,10);
+      obstacles.push({ x, y: -h, w, h, speed: 1.2*speedFactor + Math.random()*0.8, color });
+    }
+
+    // Update
+    function update() {
+      if(!running || paused) return;
+      frame++;
+      // player movement
+      player.vx = 0;
+      if(keys.left) player.vx = -player.speed;
+      if(keys.right) player.vx = player.speed;
+      player.x += player.vx;
+      player.x = Math.max(0, Math.min(width - player.w, player.x));
+
+      // spawn logic: density controls how often multiple spawn
+      const density = parseInt(densityInput.value,10);
+      // spawnInterval decreases as density increases
+      spawnInterval = Math.max(12, 80 - density*12);
+
+      spawnTimer++;
+      if(spawnTimer >= spawnInterval) {
+        spawnTimer = 0;
+        // spawn 1..density obstacles
+        const count = Math.max(1, Math.round(Math.random()*density));
+        for(let i=0;i<count;i++) spawnObstacle();
+      }
+
+      // move obstacles
+      for(let i=obstacles.length-1;i>=0;i--){
+        const o = obstacles[i];
+        o.y += o.speed;
+        // collision check
+        if(rectIntersect(player, o)) {
+          gameOver();
+          return;
+        }
+        // passed bottom?
+        if(o.y - o.h > height) {
+          obstacles.splice(i,1);
+          score++;
+          scoreEl.textContent = score;
+          if(score > best) {
+            best = score;
+            bestEl.textContent = best;
+            localStorage.setItem(STORAGE_KEY, String(best));
+          }
+        }
+      }
+    }
+
+    function rectIntersect(a,b){
+      return !(a.x + a.w < b.x || a.x > b.x + b.w || a.y + a.h < b.y || a.y > b.y + b.h);
+    }
+
+    // Draw
+    function draw() {
+      // clear
+      ctx.clearRect(0,0,width,height);
+      // background grid
+      ctx.fillStyle = '#071226';
+      ctx.fillRect(0,0,width,height);
+
+      // draw player
+      roundRect(ctx, player.x, player.y, player.w, player.h, 6, true, false, '#3b82f6');
+
+      // draw obstacles
+      for(const o of obstacles) {
+        roundRect(ctx, o.x, o.y, o.w, o.h, 4, true, false, o.color);
+      }
+
+      // HUD
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillRect(8,8,150,36);
+      ctx.fillStyle = '#e6eef6';
+      ctx.font = '16px Inter, Arial';
+      ctx.fillText('Điểm: '+score, 16, 30);
+    }
+
+    function roundRect(ctx, x, y, w, h, r, fill=true, stroke=false, color='#fff') {
+      ctx.beginPath();
+      ctx.moveTo(x+r, y);
+      ctx.arcTo(x+w, y, x+w, y+h, r);
+      ctx.arcTo(x+w, y+h, x, y+h, r);
+      ctx.arcTo(x, y+h, x, y, r);
+      ctx.arcTo(x, y, x+w, y, r);
+      ctx.closePath();
+      if(fill){ ctx.fillStyle = color; ctx.fill(); }
+      if(stroke){ ctx.strokeStyle = color; ctx.stroke(); }
+    }
+
+    // Game loop
+    function loop(){
+      update();
+      draw();
+      if(running && !paused) rafId = requestAnimationFrame(loop);
+    }
+
+    // Controls
+    function startGame() {
+      if(running) return;
+      running = true;
+      paused = false;
+      obstacles = [];
+      spawnTimer = 0;
+      frame = 0;
+      score = 0;
+      scoreEl.textContent = score;
+      player.x = (width - player.w)/2;
+      // warm-up spawn a bit
+      for(let i=0;i<3;i++) spawnObstacle();
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(loop);
+    }
+
+    function pauseGame(){
+      if(!running) return;
+      paused = !paused;
+      if(!paused) rafId = requestAnimationFrame(loop);
+    }
+
+    function togglePause(){ pauseGame(); pauseBtn.textContent = paused ? 'Resume' : 'Pause'; }
+
+    function restartGame(){
+      running = false;
+      cancelAnimationFrame(rafId);
+      obstacles = [];
+      score = 0;
+      scoreEl.textContent = score;
+      startGame();
+    }
+
+    function gameOver(){
+      running = false;
+      cancelAnimationFrame(rafId);
+      // flash game over
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(0,0,width,height);
+      ctx.fillStyle = '#fff';
+      ctx.font = '32px Inter, Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('Game Over', width/2, height/2 - 8);
+      ctx.font = '18px Inter, Arial';
+      ctx.fillText('Kỷ lục: ' + best, width/2, height/2 + 24);
+    }
+
+    // wire UI
+    startBtn.addEventListener('click', ()=>{ startGame(); startBtn.textContent = 'Started'; });
+    pauseBtn.addEventListener('click', ()=>{ togglePause(); pauseBtn.textContent = paused ? 'Resume' : 'Pause'; });
+    restartBtn.addEventListener('click', ()=>{ restartGame(); pauseBtn.textContent = 'Pause'; startBtn.textContent='Start'; });
+
+    // initial draw
+    draw();
+  </script>
+</body>
+</html>
